@@ -1,0 +1,8 @@
+# Upstream clones are fetched, never committed.
+/src/
+/logs/
+/out/
+/shots/
+.gradle/
+**/build/
+**/jniLibs/
