@@ -37,5 +37,5 @@ eframe = { workspace = true, default-features = false, features = [
     "android-game-activity",
     "persistence",
 ] }
-winit = { workspace = true }
+winit = { git = "https://github.com/storytold/winit.git", rev = "3fd7ae64762f82a73b78bd24f453f82c4291067d", default-features = false }
 android_logger = "0.15"
