@@ -384,3 +384,10 @@ crates/native/src/backend.rs:766 fn feed_repo(feed, app) -> String      ← 唯�
 ├── shots/                     真机截图
 └── logs/                      构建日志
 ```
+
+## 2026-12-22 上游对齐与 Linux 脚本可移植性核对
+
+- 构建脚本（`env.sh`、`build-so.sh`、`build-apk.sh`、`make-shell.sh`）已完成 Linux 兼容修复并通过 `bash -n`：GNU `mktemp` 要求 `XXXXXX` 模板、`sed -i.bak` 替代 macOS `sed -i ''`、字节数用 `wc -c` 替代 BSD `stat -f%z`、`build-apk.sh` 支持 `GRADLE_BIN` 环境变量覆盖。这些修复在 `gridcraft-android` 同构脚本上已实际运行验证。
+- 上游 `storytold/craft-launcher` 最新 release 为 `v0.21.0`（浅克隆 commit `8a3fe20a0a9f693349a519361c9b10475756ac58`），main 工作区版本 `0.21.1`。上游现使用签名在线目录（`crates/core/src/hosted_catalog.rs` + `https://getartcraft.com/launcher-catalog.toml`）。
+- 旧补丁 `ports/craft-launcher-android/upstream/0001-release-owner-override.patch` 对 `v0.21.0` 实测 `git apply --check` **不再适用**：去掉 `Cargo.lock` 段后，5 个非 lock 目标文件中有 4 个（`catalog.rs`、`backend.rs`、`http.rs`、`paths.rs`）上下文失配。本轮**未**强行打失效补丁、**未**重编 APK 或发布虚假新版本 Release；现有 `v0.4.1` Release 保持不变。后续需在 hosted catalog 的单一 feed/URL seam 上重新实现下载源映射并重新验证下载链接后再发布。
+- 上游最新提交与 Release 已纳入 `tzhazuma/android-ports` 每日自动上游跟踪。
