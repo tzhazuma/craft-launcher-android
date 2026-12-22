@@ -1,0 +1,46 @@
+diff --git a/crates/native/src/paths.rs b/crates/native/src/paths.rs
+index 4706385..150053c 100644
+--- a/crates/native/src/paths.rs
++++ b/crates/native/src/paths.rs
+@@ -2,6 +2,7 @@
+ 
+ use std::io::Write;
+ use std::path::PathBuf;
++use std::sync::OnceLock;
+ 
+ /// The launcher's folders.
+ #[derive(Clone, Debug)]
+@@ -14,8 +15,23 @@ pub struct Paths {
+ 
+ const DIR: &str = if cfg!(any(target_os = "macos", target_os = "windows")) { "ArtCraft Launcher" } else { "artcraft-launcher" };
+ 
++/// Where the host says the launcher's files go, when the OS won't say.
++///
++/// `dirs` answers nothing on Android (`data_local_dir` is `None` there), and an app cannot write
++/// the `/tmp` that `new` would otherwise fall back to, so a port hands its own private directory
++/// over before the first [`Paths::new`]. The first call wins.
++static ROOT: OnceLock<PathBuf> = OnceLock::new();
++
++/// Give the launcher the root its files live under. Only the first call has an effect.
++pub fn set_root(root: PathBuf) {
++    let _ = ROOT.set(root);
++}
++
+ impl Paths {
+     pub fn new() -> Result<Self, String> {
++        if let Some(root) = ROOT.get() {
++            return Ok(Self::under(root));
++        }
+         if let Some(root) = portable_root() {
+             return Ok(Self::under(&root));
+         }
+@@ -30,6 +46,9 @@ impl Paths {
+     /// the launcher's own folder and everything below it are kept as named, so an alias there is
+     /// still refused. Stable storage keeps [`Self::new`], so its records stay byte-for-byte.
+     pub fn new_resolved() -> Result<Self, String> {
++        if let Some(root) = ROOT.get() {
++            return Ok(Self::under(root));
++        }
+         let (base, own) = match portable_root() {
+             Some(root) => (root.parent().ok_or("the portable folder has no parent")?.to_path_buf(), PathBuf::from("ArtCraftLauncherData")),
+             None => {

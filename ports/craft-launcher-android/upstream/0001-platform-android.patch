@@ -1,0 +1,192 @@
+diff --git a/crates/core/src/platform.rs b/crates/core/src/platform.rs
+index d2b7b7a..11cac1a 100644
+--- a/crates/core/src/platform.rs
++++ b/crates/core/src/platform.rs
+@@ -16,6 +16,7 @@ pub enum Os {
+     MacOs,
+     Linux,
+     FreeBsd,
++    Android,
+ }
+ 
+ impl Os {
+@@ -25,6 +26,7 @@ impl Os {
+             Self::MacOs => "macOS",
+             Self::Linux => "Linux",
+             Self::FreeBsd => "FreeBSD",
++            Self::Android => "Android",
+         }
+     }
+ }
+@@ -67,6 +69,8 @@ pub enum PackageKind {
+     Flatpak,
+     /// Linux or FreeBSD tarball (`bin/<app>`, `share/…`).
+     TarGz,
++    /// Android package installed by the system package installer.
++    Apk,
+ }
+ 
+ impl PackageKind {
+@@ -82,6 +86,7 @@ impl PackageKind {
+             Self::FreeBsdPkg => "FreeBSD package (.pkg)",
+             Self::Flatpak => "Flatpak bundle",
+             Self::TarGz => "Tarball (.tar.gz)",
++            Self::Apk => "Android package (.apk)",
+         }
+     }
+ 
+@@ -97,6 +102,7 @@ impl PackageKind {
+             Self::FreeBsdPkg => ".pkg",
+             Self::Flatpak => ".flatpak",
+             Self::TarGz => ".tar.gz",
++            Self::Apk => ".apk",
+         }
+     }
+ }
+@@ -145,7 +151,9 @@ fn probe_macos_x86_host_arch(
+ impl Platform {
+     /// The native update platform, including Apple silicon when running through Rosetta, or `None` when the host CPU or platform cannot be identified.
+     pub fn current() -> Option<Self> {
+-        let os = if cfg!(target_os = "windows") {
++        let os = if cfg!(target_os = "android") {
++            Os::Android
++        } else if cfg!(target_os = "windows") {
+             Os::Windows
+         } else if cfg!(target_os = "macos") {
+             Os::MacOs
+@@ -201,7 +209,8 @@ impl Platform {
+             (Os::Linux, Arch::Riscv64) => &["linux-riscv64"],
+             (Os::FreeBsd, Arch::X64) => &["freebsd-x86_64"],
+             (Os::FreeBsd, Arch::Arm64) => &["freebsd-aarch64"],
+-            (Os::Windows | Os::MacOs | Os::FreeBsd, _) | (Os::Linux, Arch::X86) => &[],
++            (Os::Android, Arch::Arm64) => &["android-arm64", "android-aarch64"],
++            (Os::Windows | Os::MacOs | Os::FreeBsd | Os::Android, _) | (Os::Linux, Arch::X86) => &[],
+         }
+     }
+ 
+@@ -212,6 +221,7 @@ impl Platform {
+             Os::MacOs => &[PackageKind::Dmg],
+             Os::Linux => &[PackageKind::AppImage, PackageKind::TarGz],
+             Os::FreeBsd => &[PackageKind::FreeBsdPkg, PackageKind::TarGz],
++            Os::Android => &[PackageKind::Apk],
+         }
+     }
+ 
+@@ -222,6 +232,7 @@ impl Platform {
+             Os::MacOs => &[PackageKind::Dmg],
+             Os::Linux => &[PackageKind::AppImage, PackageKind::Deb, PackageKind::Rpm, PackageKind::ArchPkg, PackageKind::Flatpak, PackageKind::TarGz],
+             Os::FreeBsd => &[PackageKind::FreeBsdPkg, PackageKind::TarGz],
++            Os::Android => &[PackageKind::Apk],
+         }
+     }
+ }
+@@ -261,7 +272,8 @@ fn strip_stem_prefix<'a>(base: &'a str, stem: &str, sep: char) -> Option<&'a str
+ /// Reads `<stem>-<version>-<os>-<arch>[-portable].<ext>` or Studio's `<Stem>_<version>_<arch>[_<locale>].<ext>`;
+ /// `None` for checksums, zsync files, CLI and web bundles, or anything else.
+ pub fn parse_asset_name(name: &str, stems: &[&str]) -> Option<AssetName> {
+-    const KINDS: [PackageKind; 10] = [
++    const KINDS: [PackageKind; 11] = [
++        PackageKind::Apk,
+         PackageKind::PortableZip,
+         PackageKind::FreeBsdPkg,
+         PackageKind::TarGz,
+@@ -350,6 +362,36 @@ mod tests {
+         "SHA256SUMS.txt",
+     ];
+ 
++    #[test]
++    fn android_selects_arm64_apk_from_the_suite_release() {
++        let r = release(&[
++            "photocraft-0.24.6-android-arm64.apk",
++            "photocraft-0.24.6-linux-x86_64.AppImage",
++            "pdfcraft-0.23.2-android-arm64.apk",
++            "artcraft-launcher-0.21.0-android-arm64.apk",
++            "SHA256SUMS.txt",
++        ]);
++        let p = Platform { os: Os::Android, arch: Arch::Arm64 };
++        assert_eq!(p.label(), "Android ARM64");
++        assert_eq!(p.default_kinds(), &[PackageKind::Apk]);
++        assert_eq!(p.download_kinds(), &[PackageKind::Apk]);
++        let n = parse_asset_name("photocraft-0.24.6-android-arm64.apk", &["photocraft"]).unwrap();
++        assert_eq!((n.version.as_str(), n.token.as_str(), n.kind), ("0.24.6", "android-arm64", PackageKind::Apk));
++        assert_eq!(n.arch(), Some(Arch::Arm64));
++        let n = parse_asset_name("pdfcraft-0.23.2-android-arm64.apk", &["pdfcraft", "printcraft"]).unwrap();
++        assert_eq!((n.stem.as_str(), n.version.as_str(), n.kind), ("pdfcraft", "0.23.2", PackageKind::Apk));
++        let (asset, kind) = pick_asset(&r, &["photocraft"], p, p.default_kinds()).unwrap();
++        assert_eq!(asset.name, "photocraft-0.24.6-android-arm64.apk");
++        assert_eq!(kind, PackageKind::Apk);
++        let (asset, kind) = pick_asset(&r, &["pdfcraft", "printcraft"], p, &[PackageKind::Apk]).unwrap();
++        assert_eq!(asset.name, "pdfcraft-0.23.2-android-arm64.apk");
++        assert_eq!(kind, PackageKind::Apk);
++        let (asset, _) = pick_asset(&r, &[crate::catalog::LAUNCHER_ID], p, &[PackageKind::Apk]).unwrap();
++        assert_eq!(asset.name, "artcraft-launcher-0.21.0-android-arm64.apk");
++        // Only arm64 Android builds exist; other Android arches get nothing.
++        assert_eq!(pick_asset(&r, &["photocraft"], Platform { os: Os::Android, arch: Arch::X64 }, p.default_kinds()), None);
++    }
++
+     #[test]
+     fn macos_x86_probe_distinguishes_intel_translation_and_unknown_output() {
+         assert_eq!(macos_x86_host_arch(b"1\n"), Some(Arch::Arm64));
+diff --git a/crates/core/src/release.rs b/crates/core/src/release.rs
+index dc59052..dbf1eae 100644
+--- a/crates/core/src/release.rs
++++ b/crates/core/src/release.rs
+@@ -296,7 +296,9 @@ impl ReleaseQuery {
+         Self {
+             repo: repo.into(),
+             separate_nightly: app.has_separate_nightly_channel(),
+-            former_repo: app.former_repo.map(str::to_string),
++            // The Android port's single suite release feed has no renamed repos to fall back to;
++            // a fallback would reach upstream's desktop releases.
++            former_repo: if cfg!(target_os = "android") { None } else { app.former_repo.map(str::to_string) },
+             priority: Priority::User,
+         }
+     }
+diff --git a/crates/native/src/nightly_profile.rs b/crates/native/src/nightly_profile.rs
+index a75305d..46541ae 100644
+--- a/crates/native/src/nightly_profile.rs
++++ b/crates/native/src/nightly_profile.rs
+@@ -34,6 +34,7 @@ impl std::fmt::Debug for Adapter {
+             Os::Linux => "Linux",
+             Os::MacOs => "Mac",
+             Os::FreeBsd => "FreeBSD",
++            Os::Android => "Android",
+         };
+         write!(formatter, "{}{os}V1", self.display())
+     }
+@@ -320,6 +321,7 @@ impl Adapter {
+             Os::Linux => "linux",
+             Os::MacOs => "macos",
+             Os::FreeBsd => "freebsd",
++            Os::Android => "android",
+         }
+     }
+ 
+@@ -335,6 +337,7 @@ impl Adapter {
+     fn format_str(self) -> &'static str {
+         match self.platform.os {
+             Os::Linux => "tar_gz",
++            Os::Android => "apk",
+             _ => "portable_zip",
+         }
+     }
+@@ -351,6 +354,7 @@ impl Adapter {
+     pub(crate) fn kind(self) -> PackageKind {
+         match self.platform.os {
+             Os::Linux => PackageKind::TarGz,
++            Os::Android => PackageKind::Apk,
+             _ => PackageKind::PortableZip,
+         }
+     }
+diff --git a/crates/ui-egui/src/install_target.rs b/crates/ui-egui/src/install_target.rs
+index 7283bd3..5b8873c 100644
+--- a/crates/ui-egui/src/install_target.rs
++++ b/crates/ui-egui/src/install_target.rs
+@@ -23,6 +23,7 @@ fn platform_kinds(os: Os) -> &'static [PackageKind] {
+         Os::MacOs => &[PackageKind::Dmg],
+         Os::FreeBsd => &[PackageKind::FreeBsdPkg, PackageKind::TarGz],
+         Os::Linux => &[],
++        Os::Android => &[PackageKind::Apk],
+     }
+ }
+ 

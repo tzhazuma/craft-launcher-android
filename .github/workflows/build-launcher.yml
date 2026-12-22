@@ -1,0 +1,184 @@
+name: Build ArtCraft Launcher APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      upstream_tag:
+        description: "storytold/craft-launcher tag to port"
+        required: true
+        default: "v0.21.0"
+      release_tag:
+        description: "release tag in this repository"
+        required: true
+        default: "v0.21.0"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-launcher
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      ANDROID_HOME: /usr/local/lib/android/sdk
+      ANDROID_NDK_HOME: /usr/local/lib/android/sdk/ndk/28.2.13676358
+      ARTCRAFT_HOME: ${{ github.workspace }}
+      CARGO_BUILD_JOBS: 4
+      UPSTREAM_TAG: ${{ inputs.upstream_tag }}
+      RELEASE_TAG: ${{ inputs.release_tag }}
+
+    steps:
+      - name: Check out the port
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Gradle 9.6.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "9.6.1"
+
+      - name: Install Android SDK packages and NDK
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;36.0.0" "ndk;28.2.13676358"
+          ls "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android31-clang"
+
+      - name: Install Rust Android target and cargo-ndk
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup target add --toolchain stable aarch64-linux-android
+          rustup default stable
+          cargo install cargo-ndk --locked
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            src/craft-launcher/target
+          key: launcher-cargo-${{ inputs.upstream_tag }}-${{ hashFiles('ports/craft-launcher-android/Cargo.toml', 'ports/craft-launcher-android/src/lib.rs', 'ports/craft-launcher-android/upstream/*') }}
+          restore-keys: |
+            launcher-cargo-${{ inputs.upstream_tag }}-
+
+      - name: Gradle Maven mirror
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cat > ~/.gradle/init.d/maven-mirror.gradle <<'GRADLE'
+          settingsEvaluated { settings ->
+              settings.pluginManagement.repositories {
+                  maven { url 'https://maven-central.storage-download.googleapis.com/maven2/' }
+                  google()
+                  mavenCentral()
+              }
+              try {
+                  settings.dependencyResolutionManagement.repositories {
+                      maven { url 'https://maven-central.storage-download.googleapis.com/maven2/' }
+                      google()
+                      mavenCentral()
+                  }
+              } catch (Exception ignored) {
+              }
+          }
+          allprojects {
+              buildscript {
+                  repositories {
+                      maven { url 'https://maven-central.storage-download.googleapis.com/maven2/' }
+                      google()
+                  }
+              }
+              repositories {
+                  maven { url 'https://maven-central.storage-download.googleapis.com/maven2/' }
+                  google()
+              }
+          }
+          GRADLE
+
+      - name: Clone upstream at the target tag
+        run: |
+          mkdir -p src
+          git clone --depth 1 --branch "$UPSTREAM_TAG" https://github.com/storytold/craft-launcher.git src/craft-launcher
+          git -C src/craft-launcher log -1 --format='upstream commit %H'
+
+      - name: Apply Android port patches
+        run: |
+          for p in ports/craft-launcher-android/upstream/*.patch; do
+            echo "== applying $p"
+            git -C src/craft-launcher apply -v "$PWD/$p"
+          done
+
+      - name: Host tests for the Android platform selection
+        working-directory: src/craft-launcher
+        run: cargo +stable test -p artcraft-launcher-core platform -- --nocapture
+
+      - name: Build libmain.so for arm64-v8a
+        run: bash scripts/build-so.sh craft-launcher
+
+      - name: Instantiate the Gradle shell
+        run: |
+          VER="${RELEASE_TAG#v}"
+          bash scripts/make-shell.sh "$PWD/src/craft-launcher" craft-launcher-android \
+            ai.storyteller.artcraftlauncher "ArtCraft Launcher" "$VER" craft-launcher
+
+      - name: Assemble the release APK
+        run: |
+          VER="${RELEASE_TAG#v}"
+          GRADLE_BIN=gradle bash scripts/build-apk.sh craft-launcher "$VER"
+
+      - name: Sign, verify and inspect the APK
+        env:
+          LAUNCHER_KEYSTORE_B64: ${{ secrets.LAUNCHER_KEYSTORE_B64 }}
+          LAUNCHER_KEYSTORE_PASSWORD: ${{ secrets.LAUNCHER_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          VER="${RELEASE_TAG#v}"
+          APK="out/ArtCraftLauncher-${VER}-android-arm64.apk"
+          test -f "$APK"
+          KS="$RUNNER_TEMP/launcher.keystore"
+          printf '%s' "$LAUNCHER_KEYSTORE_B64" | base64 -d > "$KS"
+          BT="$ANDROID_HOME/build-tools/36.0.0"
+          "$BT/apksigner" sign --ks "$KS" --ks-key-alias launcher \
+            --ks-pass env:LAUNCHER_KEYSTORE_PASSWORD --key-pass env:LAUNCHER_KEYSTORE_PASSWORD \
+            --out out/signed.apk "$APK"
+          mv out/signed.apk "$APK"
+          "$BT/apksigner" verify --print-certs "$APK"
+          "$BT/zipalign" -c -P 16 -v 4 "$APK" > "$RUNNER_TEMP/zipalign.log"
+          echo "zipalign -P 16: OK"
+          echo "== aapt2 badging"
+          "$BT/aapt2" dump badging "$APK" | grep -E "^package:|^sdkVersion|^targetSdkVersion|^application-label|^native-code" || true
+          echo "== native library"
+          unzip -l "$APK" | grep -E "lib/arm64-v8a/" || true
+          unzip -p "$APK" lib/arm64-v8a/libmain.so > "$RUNNER_TEMP/libmain.so"
+          readelf -h "$RUNNER_TEMP/libmain.so" | grep -E "Class:|Machine:|Type:"
+          ls -la "$APK"
+          sha256sum "$APK" | tee "$RUNNER_TEMP/apk.sha256"
+
+      - name: Publish the standalone release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          VER="${RELEASE_TAG#v}"
+          APK="out/ArtCraftLauncher-${VER}-android-arm64.apk"
+          cp "$APK" "out/ArtCraftLauncher-${VER}-android-arm64.apk"
+          ( cd out && sha256sum "ArtCraftLauncher-${VER}-android-arm64.apk" > SHA256SUMS.txt && cat SHA256SUMS.txt )
+          if ! gh release view "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release create "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" \
+              --title "ArtCraft Launcher ${RELEASE_TAG#v} for Android arm64-v8a" \
+              --notes "Android port of ArtCraft Launcher ${UPSTREAM_TAG} (package ai.storyteller.artcraftlauncher, arm64-v8a). The APK also ships in the shared ArtCraft Android suite feed (tzhazuma/artcraft-android, tag v2026.12.22) as artcraft-launcher-${VER}-android-arm64.apk, listed in its SHA256SUMS.txt." \
+              "out/ArtCraftLauncher-${VER}-android-arm64.apk" out/SHA256SUMS.txt
+          else
+            gh release upload "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" \
+              "out/ArtCraftLauncher-${VER}-android-arm64.apk" out/SHA256SUMS.txt --clobber
+          fi
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG" \
+            --jq '.assets[] | "RELEASE_ASSET name=\(.name) size=\(.size) digest=\(.digest) url=\(.browser_download_url)"'

@@ -1,0 +1,56 @@
+diff --git a/crates/native/src/install.rs b/crates/native/src/install.rs
+index 94118f1..d840746 100644
+--- a/crates/native/src/install.rs
++++ b/crates/native/src/install.rs
+@@ -159,6 +159,28 @@ pub fn install(
+ 
+ type RecordCommit<'a> = Option<&'a mut dyn FnMut(&Record) -> Result<(), String>>;
+ 
++/// Opens an APK's release asset URL in the browser so Android downloads and installs it.
++#[cfg(target_os = "android")]
++fn open_apk_in_browser(app: &CraftApp, asset: &Asset) -> Result<Option<Record>, String> {
++    if !asset.url.starts_with("https://") {
++        return Err(format!("{} has no HTTPS download for this Android build", app.name));
++    }
++    let status = std::process::Command::new("/system/bin/am")
++        .args(["start", "-a", "android.intent.action.VIEW", "-d", &asset.url])
++        .status()
++        .map_err(|e| format!("couldn't open the browser for {}: {e}", app.name))?;
++    if !status.success() {
++        return Err(format!("couldn't open the browser for {}", app.name));
++    }
++    log::info!("{}: opened {} in the browser for download and installation", app.name, asset.name);
++    Ok(None)
++}
++
++#[cfg(not(target_os = "android"))]
++fn open_apk_in_browser(_app: &CraftApp, _asset: &Asset) -> Result<Option<Record>, String> {
++    Err("Android packages can only be installed on Android".into())
++}
++
+ /// Does the work of [`install`], plus `commit` (the caller's way of saving the new record). The
+ /// download waits its turn in the line, using the job's place if it has one; a file already
+ /// downloaded skips the line.
+@@ -249,6 +271,13 @@ fn install_at_with_profile(
+         }
+     }
+     let mut commit = commit;
++    // Android hands the APK's HTTPS URL to the system browser, whose DownloadManager fetches it
++    // and whose package installer asks the person to install it. The launcher keeps no record:
++    // the system owns installed packages, so the card stays "Install" rather than claiming an
++    // install it cannot verify.
++    if cfg!(target_os = "android") && kind == PackageKind::Apk {
++        return open_apk_in_browser(app, asset);
++    }
+     // Every early way out below gives the job's place in its batch back (see [`BatchPlace`]).
+     #[cfg_attr(not(any(target_os = "linux", windows)), allow(unused_mut, unused_variables))]
+     let mut batch = BatchPlace(job.batch.take());
+@@ -943,6 +972,8 @@ pub fn is_release_arch_package(app: &CraftApp, installed: &Installed) -> bool {
+ 
+ /// Package formats this machine can install, best first.
+ pub fn available_kinds() -> Vec<PackageKind> {
++    #[cfg(target_os = "android")]
++    return vec![PackageKind::Apk];
+     #[cfg(target_os = "macos")]
+     return vec![PackageKind::Dmg];
+     #[cfg(windows)]

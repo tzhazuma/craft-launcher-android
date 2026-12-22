@@ -1,0 +1,46 @@
+diff --git a/crates/native/src/backend.rs b/crates/native/src/backend.rs
+index 499c052..5239086 100644
+--- a/crates/native/src/backend.rs
++++ b/crates/native/src/backend.rs
+@@ -3029,6 +3029,11 @@ fn check_app(
+ /// Offers the launcher's own update when its answer is a newer release than the running one,
+ /// keeping `repo`, the repo it was read from, for the download's link check.
+ fn launcher_update(paths: &Paths, latest: Option<LatestRelease>, repo: &str, shared: &Arc<Shared>) {
++    // The Android port has no in-app self-updater; its updates come from the suite release page.
++    if cfg!(target_os = "android") {
++        let _ = (paths, latest, repo, shared);
++        return;
++    }
+     let Some(LatestRelease::Found(r)) = latest else {
+         return;
+     };
+@@ -3285,8 +3290,17 @@ fn limit_notice(source_used: Source, limited_until: Option<i64>) -> Option<i64>
+     limited_until.filter(|_| matches!(source_used, Source::GitHubPages | Source::Cache))
+ }
+ 
++/// The single release feed the Android port publishes every suite app's APK into.
++#[cfg(target_os = "android")]
++pub const PORT_RELEASE_REPO: &str = "tzhazuma/artcraft-android";
++
+ /// The repo to ask GitHub about, following the feed's repo renames.
+ fn feed_repo(feed: Option<&Feed>, app: &CraftApp) -> String {
++    #[cfg(target_os = "android")]
++    {
++        let _ = (feed, app);
++        return PORT_RELEASE_REPO.to_string();
++    }
+     feed.map_or_else(|| app.repo.to_string(), |f| f.repo_for(app))
+ }
+ 
+@@ -3489,6 +3503,11 @@ fn load_signed_nightly_feed(paths: &Paths) -> Option<Feed> {
+ /// The feed's address. `ARTCRAFT_LAUNCHER_FEED_URL` points at a staging server or a local copy
+ /// (only `https://`, or plain `http://` on localhost).
+ fn feed_url() -> String {
++    // The Android port reads releases from its own GitHub feed only: upstream's hosted feed lists
++    // desktop assets, and an empty address makes the feed lookup fail so GitHub answers instead.
++    if cfg!(target_os = "android") {
++        return String::new();
++    }
+     std::env::var("ARTCRAFT_LAUNCHER_FEED_URL")
+         .ok()
+         .filter(|u| feed_url_override_allowed(u, cfg!(feature = "local-mirror")))
