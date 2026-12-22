@@ -178,6 +178,19 @@ index a75305d..46541ae 100644
              _ => PackageKind::PortableZip,
          }
      }
+diff --git a/crates/native/src/self_update.rs b/crates/native/src/self_update.rs
+index 17d7df5..6cdcf44 100644
+--- a/crates/native/src/self_update.rs
++++ b/crates/native/src/self_update.rs
+@@ -61,6 +61,8 @@ fn to_update_platform(platform: Platform) -> craft_update::Platform {
+             artcraft_launcher_core::Os::MacOs => craft_update::Os::MacOs,
+             artcraft_launcher_core::Os::Linux => craft_update::Os::Linux,
+             artcraft_launcher_core::Os::FreeBsd => craft_update::Os::FreeBsd,
++            // The Android port never runs the in-app self-updater (`launcher_update` returns early).
++            artcraft_launcher_core::Os::Android => craft_update::Os::Linux,
+         },
+         arch: match platform.arch {
+             artcraft_launcher_core::Arch::X64 => craft_update::Arch::X64,
 diff --git a/crates/ui-egui/src/install_target.rs b/crates/ui-egui/src/install_target.rs
 index 7283bd3..5b8873c 100644
 --- a/crates/ui-egui/src/install_target.rs
