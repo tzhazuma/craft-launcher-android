@@ -391,3 +391,10 @@ crates/native/src/backend.rs:766 fn feed_repo(feed, app) -> String      ← 唯�
 - 上游 `storytold/craft-launcher` 最新 release 为 `v0.21.0`（浅克隆 commit `8a3fe20a0a9f693349a519361c9b10475756ac58`），main 工作区版本 `0.21.1`。上游现使用签名在线目录（`crates/core/src/hosted_catalog.rs` + `https://getartcraft.com/launcher-catalog.toml`）。
 - 旧补丁 `ports/craft-launcher-android/upstream/0001-release-owner-override.patch` 对 `v0.21.0` 实测 `git apply --check` **不再适用**：去掉 `Cargo.lock` 段后，5 个非 lock 目标文件中有 4 个（`catalog.rs`、`backend.rs`、`http.rs`、`paths.rs`）上下文失配。本轮**未**强行打失效补丁、**未**重编 APK 或发布虚假新版本 Release；现有 `v0.4.1` Release 保持不变。后续需在 hosted catalog 的单一 feed/URL seam 上重新实现下载源映射并重新验证下载链接后再发布。
 - 上游最新提交与 Release 已纳入 `tzhazuma/android-ports` 每日自动上游跟踪。
+
+## 2026-12-23 v0.21.1 对齐
+
+- 上游 `storytold/craft-launcher` release `v0.21.1`（2026-12-22T19:50:13Z，commit `ec343ef5c9321e11c08530111dc8409040db233f`，workspace version `0.21.1`）。
+- 5 个补丁在 `v0.21.1` 上全部 `git apply --check` 通过；`0004-port-suite-feed.patch` 对 `crates/native/src/backend.rs` 有 +154 行偏移但上下文匹配，语义不变（`feed_repo()` → `tzhazuma/artcraft-android`、`feed_url()` 为空、`launcher_update()` 直接返回）。`0001` 的测试资产名更新为 `artcraft-launcher-0.21.1-android-arm64.apk`。
+- 上游 `0.21.0..0.21.1` 对补丁涉及文件的改动：`backend.rs`、`paths.rs`（新增 `write_atomic_saved`/`flush_folder`）、`http.rs`（下载循环 `stop.check()`）、`nightly_profile.rs`（新增 `cli()`/布局校验），均与补丁无冲突。
+- CI workflow 默认输入更新为 `v0.21.1`；套件 feed tag 仍为 `v2026.12.22`，资产 `artcraft-launcher-0.21.1-android-arm64.apk`。

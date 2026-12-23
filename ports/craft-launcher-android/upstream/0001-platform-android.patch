@@ -100,7 +100,7 @@ index d2b7b7a..11cac1a 100644
 +            "photocraft-0.24.6-android-arm64.apk",
 +            "photocraft-0.24.6-linux-x86_64.AppImage",
 +            "pdfcraft-0.23.2-android-arm64.apk",
-+            "artcraft-launcher-0.21.0-android-arm64.apk",
++            "artcraft-launcher-0.21.1-android-arm64.apk",
 +            "SHA256SUMS.txt",
 +        ]);
 +        let p = Platform { os: Os::Android, arch: Arch::Arm64 };
@@ -119,7 +119,7 @@ index d2b7b7a..11cac1a 100644
 +        assert_eq!(asset.name, "pdfcraft-0.23.2-android-arm64.apk");
 +        assert_eq!(kind, PackageKind::Apk);
 +        let (asset, _) = pick_asset(&r, &[crate::catalog::LAUNCHER_ID], p, &[PackageKind::Apk]).unwrap();
-+        assert_eq!(asset.name, "artcraft-launcher-0.21.0-android-arm64.apk");
++        assert_eq!(asset.name, "artcraft-launcher-0.21.1-android-arm64.apk");
 +        // Only arm64 Android builds exist; other Android arches get nothing.
 +        assert_eq!(pick_asset(&r, &["photocraft"], Platform { os: Os::Android, arch: Arch::X64 }, p.default_kinds()), None);
 +    }

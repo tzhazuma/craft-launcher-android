@@ -6,11 +6,11 @@ on:
       upstream_tag:
         description: "storytold/craft-launcher tag to port"
         required: true
-        default: "v0.21.0"
+        default: "v0.21.1"
       release_tag:
         description: "release tag in this repository"
         required: true
-        default: "v0.21.0"
+        default: "v0.21.1"
 
 permissions:
   contents: write

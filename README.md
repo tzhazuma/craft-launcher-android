@@ -1,7 +1,7 @@
 # ArtCraft Launcher on Android (arm64-v8a)
 
-Android port of [ArtCraft Launcher](https://github.com/storytold/craft-launcher) **v0.21.0**
-(upstream commit `8a3fe20a0a9f693349a519361c9b10475756ac58`) — the installer/updater for the Craft
+Android port of [ArtCraft Launcher](https://github.com/storytold/craft-launcher) **v0.21.1**
+(upstream commit `ec343ef5c9321e11c08530111dc8409040db233f`) — the installer/updater for the Craft
 App Suite, written in pure Rust + egui/eframe.
 
 The launcher's real egui interface (`artcraft-launcher-ui-egui`) and its real backend
@@ -67,7 +67,7 @@ builds keep `PlatformVerifier`.
 ## Build (GitHub Actions)
 
 `.github/workflows/build-launcher.yml` (`workflow_dispatch`, inputs `upstream_tag` and
-`release_tag`, both default `v0.21.0`) checks out upstream at the tag into `src/craft-launcher`,
+`release_tag`, both default `v0.21.1`) checks out upstream at the tag into `src/craft-launcher`,
 applies all five patches, runs the host platform tests, builds `libmain.so` with
 `cargo ndk -t arm64-v8a` (`scripts/build-so.sh craft-launcher`), generates the Gradle shell
 (`scripts/make-shell.sh` with package `ai.storyteller.artcraftlauncher` and the `craft-launcher`
@@ -82,17 +82,17 @@ which also rebuilds that release's `SHA256SUMS.txt` from the API asset digests.
 ### Local build
 
 ```bash
-git clone --depth 1 --branch v0.21.0 https://github.com/storytold/craft-launcher.git src/craft-launcher
+git clone --depth 1 --branch v0.21.1 https://github.com/storytold/craft-launcher.git src/craft-launcher
 for p in ports/craft-launcher-android/upstream/*.patch; do git -C src/craft-launcher apply "$PWD/$p"; done
 (cd src/craft-launcher && cargo +stable test -p artcraft-launcher-core platform)
 source scripts/env.sh && artcraft_check_env
 bash scripts/build-so.sh craft-launcher
 bash scripts/make-shell.sh "$PWD/src/craft-launcher" craft-launcher-android \
-    ai.storyteller.artcraftlauncher "ArtCraft Launcher" 0.21.0 craft-launcher
-GRADLE_BIN=gradle bash scripts/build-apk.sh craft-launcher 0.21.0
+    ai.storyteller.artcraftlauncher "ArtCraft Launcher" 0.21.1 craft-launcher
+GRADLE_BIN=gradle bash scripts/build-apk.sh craft-launcher 0.21.1
 ```
 
-→ `out/ArtCraftLauncher-0.21.0-android-arm64.apk`
+→ `out/ArtCraftLauncher-0.21.1-android-arm64.apk`
 
 See [STATUS.md](STATUS.md) for measured evidence and known limits.
 

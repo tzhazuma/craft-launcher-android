@@ -85,6 +85,6 @@ cargo +stable test -p artcraft-launcher-core platform
 
 `platform::tests::android_selects_arm64_apk_from_the_suite_release` 断言
 `parse_asset_name("photocraft-0.24.6-android-arm64.apk", &["photocraft"])`、`pdfcraft-…`、
-`artcraft-launcher-0.21.0-android-arm64.apk` 均解析为 `PackageKind::Apk` 且
+`artcraft-launcher-0.21.1-android-arm64.apk` 均解析为 `PackageKind::Apk` 且
 `pick_asset` 在 `Platform { os: Os::Android, arch: Arch::Arm64 }` 上命中正确的 arm64 APK，其他
 Android 架构不命中。
