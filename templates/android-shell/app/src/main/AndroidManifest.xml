@@ -5,6 +5,28 @@
 
     <!-- Android 11+ package visibility: the launcher lists and inspects installed apps. -->
     <queries>
+        <package android:name="work.mailcraft.android" />
+        <package android:name="com.alientechsoftware.notecraft" />
+        <package android:name="ai.storyteller.photocraft" />
+        <package android:name="ai.storyteller.vectorcraft" />
+        <package android:name="ai.storyteller.filmcraft" />
+        <package android:name="ai.storyteller.lightcraft" />
+        <package android:name="ai.storyteller.printcraft" />
+        <package android:name="ai.storyteller.pdfcraft" />
+        <package android:name="ai.storyteller.effectcraft" />
+        <package android:name="ai.storyteller.designcraft" />
+        <package android:name="ai.storyteller.wordcraft" />
+        <package android:name="ai.storyteller.deckcraft" />
+        <package android:name="ai.storyteller.soundcraft" />
+        <package android:name="ai.storyteller.gridcraft" />
+        <package android:name="ai.storyteller.cadcraft" />
+        <package android:name="ai.storyteller.figcraft" />
+        <package android:name="ai.storyteller.artcraftlauncher" />
+        <package android:name="ai.storyteller.solidcraft" />
+        <package android:name="io.tangencylabs.solidcraft" />
+        <package android:name="ai.storyteller.solvecraft" />
+        <package android:name="ai.storyteller.mailcraft" />
+        <package android:name="io.github.billsecond.mailcraft" />
         <intent>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />

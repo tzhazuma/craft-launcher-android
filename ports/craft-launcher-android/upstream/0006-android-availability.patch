@@ -1,0 +1,587 @@
+diff --git a/crates/core/src/status.rs b/crates/core/src/status.rs
+index d32061b..fccc76d 100644
+--- a/crates/core/src/status.rs
++++ b/crates/core/src/status.rs
+@@ -28,6 +28,8 @@ pub enum InstallSource {
+     AppImage,
+     /// A binary found on `PATH` or in a system prefix.
+     Binary,
++    /// An Android package installed by the system package installer.
++    Apk,
+ }
+ 
+ impl InstallSource {
+@@ -43,6 +45,7 @@ impl InstallSource {
+             Self::Flatpak => "Flatpak",
+             Self::AppImage => "AppImage",
+             Self::Binary => "System binary",
++            Self::Apk => "Android package",
+         }
+     }
+ 
+diff --git a/crates/native/src/android.rs b/crates/native/src/android.rs
+new file mode 100644
+index 0000000..c5d566d
+--- /dev/null
++++ b/crates/native/src/android.rs
+@@ -0,0 +1,139 @@
++//! Android package detection and launching.
++//!
++//! `MainActivity` writes `installed-apps.txt` (`<package id>\t<version name>` per line) from
++//! `PackageManager` before the native thread starts, and watches `launch-request.txt` to call
++//! `getLaunchIntentForPackage`. The workspace forbids `unsafe`, so this keeps JNI out of Rust and
++//! keeps the package-id mapping and snapshot parser pure and host-testable.
++
++#[cfg(not(target_os = "android"))]
++use artcraft_launcher_core::CraftApp;
++use artcraft_launcher_core::version::{self, Version};
++#[cfg(target_os = "android")]
++use artcraft_launcher_core::{CraftApp, InstallSource, Installed};
++
++pub const INSTALLED_SNAPSHOT_FILE: &str = "installed-apps.txt";
++pub const LAUNCH_REQUEST_FILE: &str = "launch-request.txt";
++
++/// Android package ids `app` may be installed under, most specific first.
++///
++/// Published application ids cannot follow renames: PdfCraft's port still ships as
++/// `ai.storyteller.printcraft`, and MailCraft 0.13+ ships upstream's `work.mailcraft.android`
++/// while the earlier egui port used `ai.storyteller.mailcraft`. SolidCraft's catalog bundle is
++/// `io.tangencylabs.solidcraft` but its Android build used `ai.storyteller.solidcraft`.
++pub fn package_ids(app: &CraftApp) -> Vec<String> {
++    let mut out: Vec<String> = Vec::new();
++    let mut push = |id: String| {
++        if !out.contains(&id) {
++            out.push(id);
++        }
++    };
++    match app.id {
++        "pdfcraft" => {
++            push("ai.storyteller.printcraft".to_string());
++            push("ai.storyteller.pdfcraft".to_string());
++        }
++        "mailcraft" => {
++            push("work.mailcraft.android".to_string());
++            push("ai.storyteller.mailcraft".to_string());
++        }
++        _ => {}
++    }
++    for bundle in app.bundle_ids() {
++        push(bundle);
++    }
++    push(format!("ai.storyteller.{}", app.id));
++    out
++}
++
++/// Finds `app` in an `installed-apps.txt` snapshot, returning the package id that matched.
++pub fn find_in_snapshot(app: &CraftApp, text: &str) -> Option<(String, Option<Version>)> {
++    for package in package_ids(app) {
++        for line in text.lines() {
++            let mut parts = line.split('\t');
++            if parts.next() != Some(package.as_str()) {
++                continue;
++            }
++            let version = parts.next().map(str::trim).and_then(version::parse);
++            return Some((package, version));
++        }
++    }
++    None
++}
++
++#[cfg(target_os = "android")]
++pub fn detect(app: &CraftApp) -> Option<Installed> {
++    let root = crate::paths::root()?;
++    let text = std::fs::read_to_string(root.join(INSTALLED_SNAPSHOT_FILE)).ok()?;
++    let (package, version) = find_in_snapshot(app, &text)?;
++    Some(Installed {
++        version,
++        source: InstallSource::Apk,
++        location: format!("package {package}"),
++        package: Some(package),
++        // The system package installer owns APK updates, so the card's primary action is Open.
++        externally_managed: true,
++        origin: None,
++        installation: None,
++    })
++}
++
++fn valid_package_name(package: &str) -> bool {
++    !package.is_empty()
++        && package.len() <= 255
++        && package.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'_')
++        && package.split('.').all(|seg| !seg.is_empty())
++}
++
++/// Hands a package id to `MainActivity`'s launch watcher via an atomic file rename.
++pub fn launch(package: &str) -> Result<(), String> {
++    if !valid_package_name(package) {
++        return Err(format!("invalid Android package id {package:?}"));
++    }
++    launch_in_root(package)
++}
++
++#[cfg(target_os = "android")]
++fn launch_in_root(package: &str) -> Result<(), String> {
++    let root = crate::paths::root().ok_or_else(|| "no Android data directory registered".to_string())?;
++    let tmp = root.join(format!("{LAUNCH_REQUEST_FILE}.tmp-{}", std::process::id()));
++    std::fs::write(&tmp, package).map_err(|e| format!("could not write launch request: {e}"))?;
++    if let Err(e) = std::fs::rename(&tmp, root.join(LAUNCH_REQUEST_FILE)) {
++        let _ = std::fs::remove_file(&tmp);
++        return Err(format!("could not publish launch request: {e}"));
++    }
++    Ok(())
++}
++
++#[cfg(not(target_os = "android"))]
++fn launch_in_root(package: &str) -> Result<(), String> {
++    let _ = package;
++    Err("Android packages can only be launched on Android".into())
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn android_package_aliases_resolve_to_the_installed_package() {
++        let snapshot = "ai.storyteller.printcraft\t0.23.2\nai.storyteller.solidcraft\t0.70.0\nwork.mailcraft.android\t0.13.0\n";
++        let pdf = CraftApp::by_id("pdfcraft").unwrap();
++        assert_eq!(find_in_snapshot(pdf, snapshot).and_then(|(_, v)| v.map(|v| v.to_string())), Some("0.23.2".into()));
++        assert_eq!(find_in_snapshot(pdf, snapshot).map(|(p, _)| p), Some("ai.storyteller.printcraft".into()));
++        let mail = CraftApp::by_id("mailcraft").unwrap();
++        assert_eq!(find_in_snapshot(mail, snapshot).map(|(p, _)| p), Some("work.mailcraft.android".into()));
++        let solid = CraftApp::by_id("solidcraft").unwrap();
++        assert_eq!(find_in_snapshot(solid, snapshot).map(|(p, _)| p), Some("ai.storyteller.solidcraft".into()));
++        let cad = CraftApp::by_id("cadcraft").unwrap();
++        assert!(find_in_snapshot(cad, snapshot).is_none());
++    }
++
++    #[test]
++    fn malformed_launch_targets_are_refused() {
++        for bad in ["", "a b", "pkg;rm", ".leadingdot", "pkg..empty", "pkg/slash"] {
++            assert!(launch(bad).is_err(), "{bad}");
++        }
++        assert!(valid_package_name("work.mailcraft.android"));
++        assert!(valid_package_name("ai.storyteller.printcraft"));
++    }
++}
+diff --git a/crates/native/src/backend.rs b/crates/native/src/backend.rs
+index e618ef8..2cb75e2 100644
+--- a/crates/native/src/backend.rs
++++ b/crates/native/src/backend.rs
+@@ -2987,7 +2987,22 @@ fn nightly_installable(
+ 
+ /// Records `app`'s latest release and tells the UI, with whether an install would go ahead with
+ /// it, in one batch: the UI never sees the release without its answer.
+-fn publish_latest(app: &CraftApp, latest: LatestRelease, from: Origin, shared: &Shared, platform: Option<Platform>) {
++/// On Android one suite release carries many apps at different versions. Set the card's version
++/// from that app's matched APK asset rather than the shared tag (`v2026.12.22`).
++fn android_asset_version(app: &CraftApp, release: &Release) -> Option<version::Version> {
++    let stems: Vec<&str> = app.stems().collect();
++    let android = Platform { os: Os::Android, arch: Arch::Arm64 };
++    pick_asset(release, &stems, android, &[PackageKind::Apk])
++        .and_then(|(asset, _)| artcraft_launcher_core::platform::parse_asset_name(&asset.name, &stems))
++        .and_then(|name| version::parse(&name.version))
++}
++
++fn publish_latest(app: &CraftApp, mut latest: LatestRelease, from: Origin, shared: &Shared, platform: Option<Platform>) {
++    if platform.is_some_and(|p| p.os == Os::Android)
++        && let LatestRelease::Found(r) = &mut latest
++    {
++        r.version = android_asset_version(app, r);
++    }
+     let system = (shared.channel == artcraft_launcher_core::nightly::InstallChannel::Stable && shared.has_copy(app)).then(|| shared.system_kinds());
+     let _reporting = shared.reporting.lock().unwrap_or_else(PoisonError::into_inner);
+     if let LatestRelease::Found(r) = &latest {
+@@ -3238,6 +3253,13 @@ struct Fallback {
+ ///   apps the feed doesn't list or hasn't refreshed in a day, or once the feed has seriously
+ ///   failed (several checks in a row and an hour without an answer); then hourly per app.
+ fn feed_and_fallback(http: &Http, paths: &Paths, shared: &Shared) -> (Option<Feed>, Fallback) {
++    if cfg!(target_os = "android") {
++        // Android reads only the pinned suite tag from GitHub; a cached desktop feed.json must
++        // never come back as Fresh on a later sweep.
++        let loaded = shared.loaded.load(Ordering::SeqCst);
++        let github_every = if loaded { GITHUB_FALLBACK_EVERY } else { EARLY_GITHUB_EVERY };
++        return (None, Fallback { trust_feed: false, github_every });
++    }
+     let saved = load_feed(paths);
+     let loaded = shared.loaded.load(Ordering::SeqCst);
+     let first_time = !loaded && saved.is_none();
+@@ -3453,8 +3475,9 @@ fn feed_repo(feed: Option<&Feed>, app: &CraftApp) -> String {
+     #[cfg(target_os = "android")]
+     {
+         let _ = (feed, app);
+-        return PORT_RELEASE_REPO.to_string();
++        PORT_RELEASE_REPO.to_string()
+     }
++    #[cfg(not(target_os = "android"))]
+     feed.map_or_else(|| app.repo.to_string(), |f| f.repo_for(app))
+ }
+ 
+@@ -4495,7 +4518,7 @@ mod tests {
+             Err(NoWayBack::Refused(why)) => why,
+             other => panic!("not refused: {other:?}"),
+         };
+-        let portable = Installed { source: InstallSource::Launcher, ..installed.clone() };
++        let portable = Installed { source: artcraft_launcher_core::InstallSource::Launcher, ..installed.clone() };
+         let gone = refused(downgrade_previous(app, &pinned, &tagged("0.13.0"), Some(&portable), false, None, || Ok(vec![tagged("0.13.0")])));
+         assert!(gone.contains("FilmCraft 0.14.0 isn't published any more") && gone.contains("Nothing was changed"), "{gone}");
+         let offline = refused(downgrade_previous(app, &pinned, &tagged("0.13.0"), Some(&installed), false, None, || Err("offline".into())));
+@@ -4614,7 +4637,7 @@ mod tests {
+         assert_eq!(Some(recorded.package), msi_copy("0.24.0").package);
+         assert_eq!(installed_release(&rc, Some(&msi_copy("0.23.1"))), None, "another version is there");
+         assert_eq!(installed_release(&rc, Some(&Installed { package: None, ..msi_copy("0.24.0") })), None, "no registration to tie it to");
+-        assert_eq!(installed_release(&rc, Some(&Installed { source: InstallSource::Launcher, ..msi_copy("0.24.0") })), None);
++        assert_eq!(installed_release(&rc, Some(&Installed { source: artcraft_launcher_core::InstallSource::Launcher, ..msi_copy("0.24.0") })), None);
+         assert_eq!(installed_release(&rc, None), None);
+     }
+ 
+@@ -7211,3 +7234,71 @@ fn review_after_scheduling_failure() {
+         }
+     });
+ }
++
++#[cfg(test)]
++mod android_suite_tests {
++    use super::*;
++    use artcraft_launcher_core::status::{AppStatus, Latest, status};
++
++    fn suite_release() -> Release {
++        let names =
++            ["photocraft-0.24.6-android-arm64.apk", "pdfcraft-0.23.2-android-arm64.apk", "solidcraft-0.70.0-android-arm64.apk", "SHA256SUMS.txt"];
++        let assets = names
++            .iter()
++            .map(|name| Asset {
++                name: (*name).to_string(),
++                size: 1024,
++                url: format!("https://github.com/tzhazuma/artcraft-android/releases/download/v2026.12.22/{name}"),
++                sha256: Some("a".repeat(64)),
++            })
++            .collect();
++        Release { tag: "v2026.12.22".into(), version: version::parse("v2026.12.22"), assets, ..Release::default() }
++    }
++
++    #[test]
++    fn suite_release_uses_each_apps_asset_version_and_availability() {
++        let mut release = suite_release();
++        let photo = CraftApp::by_id("photocraft").unwrap();
++        let latest_v = android_asset_version(photo, &release);
++        release.version = latest_v;
++        let stems: Vec<&str> = photo.stems().collect();
++        let android = Platform { os: Os::Android, arch: Arch::Arm64 };
++        assert!(pick_asset(&release, &stems, android, &[PackageKind::Apk]).is_some());
++        assert_eq!(release.version_label(), "0.24.6");
++        let found_version = release.version.as_ref().unwrap();
++        assert_eq!(status(None, Latest::Found { version: Some(found_version), has_asset: true }), AppStatus::Available);
++        let installed = Installed {
++            version: version::parse("0.24.6"),
++            source: artcraft_launcher_core::InstallSource::Launcher,
++            location: String::new(),
++            package: None,
++            externally_managed: false,
++            origin: None,
++            installation: None,
++        };
++        assert_eq!(status(Some(&installed), Latest::Found { version: Some(found_version), has_asset: true }), AppStatus::UpToDate);
++
++        let pdf = CraftApp::by_id("pdfcraft").unwrap();
++        assert_eq!(android_asset_version(pdf, &suite_release()).map(|v| v.to_string()), Some("0.23.2".into()));
++    }
++
++    #[test]
++    fn single_app_hotfix_release_offers_no_photocraft_asset() {
++        let solid = Release {
++            tag: "solidcraft-fix-20261229".into(),
++            version: None,
++            assets: vec![Asset {
++                name: "solidcraft-0.70.0-android-arm64.apk".into(),
++                size: 1024,
++                url: "https://github.com/tzhazuma/artcraft-android/releases/download/solidcraft-fix-20261229/solidcraft-0.70.0-android-arm64.apk"
++                    .into(),
++                sha256: Some("b".repeat(64)),
++            }],
++            ..Release::default()
++        };
++        let photo = CraftApp::by_id("photocraft").unwrap();
++        assert!(android_asset_version(photo, &solid).is_none());
++        let stems: Vec<&str> = photo.stems().collect();
++        assert!(pick_asset(&solid, &stems, Platform { os: Os::Android, arch: Arch::Arm64 }, &[PackageKind::Apk]).is_none());
++    }
++}
+diff --git a/crates/native/src/detect.rs b/crates/native/src/detect.rs
+index d3f1ff0..46d2037 100644
+--- a/crates/native/src/detect.rs
++++ b/crates/native/src/detect.rs
+@@ -37,25 +37,35 @@ impl Snapshot {
+ /// What's installed of `app`, best source first.
+ pub fn detect(app: &CraftApp, manifest: &Manifest, snapshot: &Snapshot) -> Option<Installed> {
+     let _ = snapshot;
+-    #[cfg(target_os = "freebsd")]
+-    if let Some(found) = freebsd::release_package(app) {
+-        return Some(found);
+-    }
+-    if let Some(found) = from_manifest(app, manifest) {
+-        return Some(found);
++    #[cfg(target_os = "android")]
++    {
++        // The system package manager owns Android installs; launcher manifest records do not.
++        let _ = manifest;
++        crate::android::detect(app)
++    }
++    #[cfg(not(target_os = "android"))]
++    {
++        #[cfg(target_os = "freebsd")]
++        if let Some(found) = freebsd::release_package(app) {
++            return Some(found);
++        }
++        if let Some(found) = from_manifest(app, manifest) {
++            return Some(found);
++        }
++        #[cfg(target_os = "macos")]
++        return macos::detect(app);
++        #[cfg(windows)]
++        return windows::detect(app).map(|found| with_recorded_release(found, manifest.releases.get(app.id)));
++        #[cfg(target_os = "linux")]
++        return linux::detect(app, snapshot);
++        #[cfg(target_os = "freebsd")]
++        return freebsd::detect(app);
++        #[allow(unreachable_code)]
++        None
+     }
+-    #[cfg(target_os = "macos")]
+-    return macos::detect(app);
+-    #[cfg(windows)]
+-    return windows::detect(app).map(|found| with_recorded_release(found, manifest.releases.get(app.id)));
+-    #[cfg(target_os = "linux")]
+-    return linux::detect(app, snapshot);
+-    #[cfg(target_os = "freebsd")]
+-    return freebsd::detect(app);
+-    #[allow(unreachable_code)]
+-    None
+ }
+ 
++#[cfg(any(not(target_os = "android"), test))]
+ pub(crate) fn from_manifest(app: &CraftApp, manifest: &Manifest) -> Option<Installed> {
+     let rec = manifest.apps.get(app.id)?;
+     if !rec.path.exists() {
+diff --git a/crates/native/src/install.rs b/crates/native/src/install.rs
+index d840746..c8ce609 100644
+--- a/crates/native/src/install.rs
++++ b/crates/native/src/install.rs
+@@ -908,6 +908,7 @@ pub(crate) fn choose_kinds_with(
+             InstallSource::Flatpak => Some(PackageKind::Flatpak),
+             InstallSource::AppImage => Some(PackageKind::AppImage),
+             InstallSource::Binary => Some(PackageKind::TarGz),
++            InstallSource::Apk => Some(PackageKind::Apk),
+         };
+         if let Some(k) = kind.filter(|k| available.contains(k) || (*k == PackageKind::ArchPkg && can_pacman)) {
+             return vec![k];
+@@ -1227,6 +1228,11 @@ pub fn launch(app: &CraftApp, installed: &Installed, paths: &Paths, args: &[Stri
+ 
+ pub(crate) fn launch_with_notice(app: &CraftApp, installed: &Installed, paths: &Paths, args: &[String]) -> Result<Option<&'static str>, String> {
+     let _ = paths;
++    #[cfg(target_os = "android")]
++    if installed.source == InstallSource::Apk {
++        let package = installed.package.clone().or_else(|| crate::android::package_ids(app).into_iter().next()).unwrap_or_else(|| app.bundle_id());
++        return crate::android::launch(&package).map(|()| None);
++    }
+     let path = Path::new(&installed.location);
+     // Every app is told where the shared version-choice file is (see `craft_update::pins`), so
+     // it finds it even when its own data folder points elsewhere: a redirected home, a sandbox,
+diff --git a/crates/native/src/lib.rs b/crates/native/src/lib.rs
+index e0643d9..7168739 100644
+--- a/crates/native/src/lib.rs
++++ b/crates/native/src/lib.rs
+@@ -11,6 +11,7 @@ pub mod agents;
+ mod agents_access;
+ pub mod ai_connections;
+ pub mod ai_models;
++pub mod android;
+ pub mod backend;
+ pub mod cache_gate;
+ #[cfg(any(windows, test))]
+diff --git a/crates/native/src/paths.rs b/crates/native/src/paths.rs
+index 5ce42b8..32258e8 100644
+--- a/crates/native/src/paths.rs
++++ b/crates/native/src/paths.rs
+@@ -27,6 +27,11 @@ pub fn set_root(root: PathBuf) {
+     let _ = ROOT.set(root);
+ }
+ 
++/// The host-provided data root, shared by Android package detection and launch requests.
++pub fn root() -> Option<&'static PathBuf> {
++    ROOT.get()
++}
++
+ impl Paths {
+     pub fn new() -> Result<Self, String> {
+         if let Some(root) = ROOT.get() {
+diff --git a/crates/native/src/source.rs b/crates/native/src/source.rs
+index a80d70a..eb7363b 100644
+--- a/crates/native/src/source.rs
++++ b/crates/native/src/source.rs
+@@ -113,8 +113,44 @@ pub(crate) const CHOOSER_FRESH: i64 = 15 * 60;
+ /// in turn, each waiting on the same unreachable host, before reporting what the first try already
+ /// settled. (A user-pressed check still probes github.com once per app through
+ /// [`ReleaseSource::newest_tag`], which answers a different question and has its own quick timeout.)
++#[cfg(any(not(target_os = "android"), test))]
+ const PAGES_RETRY_AFTER: i64 = 60;
+ 
++/// The full suite release the Android port reads instead of `/releases/latest`. Hotfix tags such
++/// as `solidcraft-fix-20261229` become GitHub's "latest" release while carrying only one app.
++pub const PORT_RELEASE_TAG: &str = "v2026.12.22";
++
++/// How long a fetched pinned suite release is shared by the sweep's workers before revalidating.
++const PORT_RELEASE_CACHE_FRESH: i64 = 5 * 60;
++
++fn pinned_tag() -> Option<&'static str> {
++    #[cfg(target_os = "android")]
++    {
++        Some(PORT_RELEASE_TAG)
++    }
++    #[cfg(not(target_os = "android"))]
++    {
++        None
++    }
++}
++
++fn api_release_url(repo: &str, prereleases: bool, per_page: usize, pinned: Option<&str>) -> String {
++    if prereleases {
++        format!("https://api.github.com/repos/{repo}/releases?per_page={per_page}")
++    } else if let Some(tag) = pinned {
++        format!("https://api.github.com/repos/{repo}/releases/tags/{tag}")
++    } else {
++        format!("https://api.github.com/repos/{repo}/releases/latest")
++    }
++}
++
++fn matches_pinned_tag(release: Option<&Release>, pinned: Option<&str>) -> bool {
++    match pinned {
++        Some(tag) => release.is_some_and(|r| r.tag == tag),
++        None => true,
++    }
++}
++
+ /// Releases per page of the ordinary pre-release lookup, as on main.
+ const LIST_PAGE: usize = 30;
+ /// Releases per page of the version list.
+@@ -169,7 +205,11 @@ impl GitHubSource {
+         let cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+         // New files keep one row per setting (`repo` and `repo+pre`). Old files stored one
+         // row under `repo`, so that key is still read when it matches this setting.
+-        let allowed = |entry: &Entry| entry.prereleases == prereleases && entry.release.as_ref().is_none_or(release::ordinary_release_allowed);
++        let allowed = |entry: &Entry| {
++            entry.prereleases == prereleases
++                && entry.release.as_ref().is_none_or(release::ordinary_release_allowed)
++                && matches_pinned_tag(entry.release.as_ref(), pinned_tag())
++        };
+         cache.entries.get(&cache_key(&query.repo, prereleases)).or_else(|| cache.entries.get(&query.repo)).filter(|entry| allowed(entry)).cloned()
+     }
+ 
+@@ -206,14 +246,19 @@ impl GitHubSource {
+     ) -> Result<Option<Answer>, String> {
+         let (repo, separate) = (query.repo.as_str(), query.separate_nightly);
+         let per_page = if separate { VERSIONS_PAGE } else { LIST_PAGE };
+-        let url = if prereleases {
+-            format!("https://api.github.com/repos/{repo}/releases?per_page={per_page}")
+-        } else {
+-            format!("https://api.github.com/repos/{repo}/releases/latest")
+-        };
++        let url = api_release_url(repo, prereleases, per_page, pinned_tag());
+         let saved = self.entry(query, prereleases);
+         let found =
+             |release: Option<Release>| Answer { latest: release.map_or(LatestRelease::None, LatestRelease::Found), source: Source::GitHubApi };
++        // All suite cards read the same pinned release; one fresh fetch answers the whole sweep.
++        if !prereleases
++            && let Some(tag) = pinned_tag()
++            && let Some(e) = &saved
++            && e.release.as_ref().is_some_and(|r| r.tag == tag)
++            && crate::now().saturating_sub(e.fetched_at) < PORT_RELEASE_CACHE_FRESH
++        {
++            return Ok(Some(found(e.release.clone())));
++        }
+         match fetch(&url, saved.as_ref().and_then(|e| e.etag.as_deref()))? {
+             Fetched::Body { text, etag } => {
+                 let mut multi_page = false;
+@@ -339,6 +384,7 @@ impl GitHubSource {
+     }
+ 
+     /// Passes a release-pages error through, noting it when it means github.com never answered.
++    #[cfg(any(not(target_os = "android"), test))]
+     fn note_pages_error(&self, why: String) -> String {
+         if crate::http::is_unreachable(&why) {
+             *self.pages_quiet_until.lock().unwrap_or_else(PoisonError::into_inner) = Some(crate::now().saturating_add(PAGES_RETRY_AFTER));
+@@ -352,19 +398,25 @@ impl GitHubSource {
+         if self.pages_quiet() {
+             return Err("github.com couldn't be reached a moment ago".into());
+         }
+-        let location = self.http.redirect_target(&format!("https://github.com/{repo}/releases/latest")).map_err(|e| self.note_pages_error(e))?;
+-        let no_release = || Ok(Answer { latest: LatestRelease::None, source: Source::GitHubPages });
+-        // A repo that isn't there answers 404, which `redirect_target` reports as no target at all.
+-        let Some(target) = location.as_deref() else { return no_release() };
+-        // Nothing published yet: github.com sends us to the repo's own release list instead.
+-        if is_release_list(target, repo) {
+-            return no_release();
+-        }
+-        let Some(tag) = release::tag_from_redirect(target, repo) else {
+-            // Somewhere that isn't github.com's: a captive portal's sign-in page, a filtering
+-            // proxy's notice. Reading that as "no release yet" would turn a blocked network into a
+-            // confident "Coming soon" on every card, so let the saved answer stand in instead.
+-            return Err("the latest-release redirect went somewhere that isn't github.com's".into());
++        #[cfg(target_os = "android")]
++        let tag = PORT_RELEASE_TAG.to_string();
++        #[cfg(not(target_os = "android"))]
++        let tag = {
++            let location = self.http.redirect_target(&format!("https://github.com/{repo}/releases/latest")).map_err(|e| self.note_pages_error(e))?;
++            let no_release = || Ok(Answer { latest: LatestRelease::None, source: Source::GitHubPages });
++            // A repo that isn't there answers 404, which `redirect_target` reports as no target at all.
++            let Some(target) = location.as_deref() else { return no_release() };
++            // Nothing published yet: github.com sends us to the repo's own release list instead.
++            if is_release_list(target, repo) {
++                return no_release();
++            }
++            let Some(tag) = release::tag_from_redirect(target, repo) else {
++                // Somewhere that isn't github.com's: a captive portal's sign-in page, a filtering
++                // proxy's notice. Reading that as "no release yet" would turn a blocked network into a
++                // confident "Coming soon" on every card, so let the saved answer stand in instead.
++                return Err("the latest-release redirect went somewhere that isn't github.com's".into());
++            };
++            tag.to_string()
+         };
+         if let Some(e) = self.entry(query, false)
+             && let Some(r) = e.release.as_ref().filter(|r| r.tag == tag)
+@@ -394,6 +446,7 @@ fn retry_at(reset: Option<i64>, now: i64) -> i64 {
+ 
+ /// Whether `location` is github.com's own release list for `repo`, which is where it sends a
+ /// request for the latest release of a repo that has published none.
++#[cfg(any(not(target_os = "android"), test))]
+ fn is_release_list(location: &str, repo: &str) -> bool {
+     let list = format!("https://github.com/{repo}/releases");
+     location == list || location.strip_suffix('/') == Some(list.as_str())
+@@ -543,6 +596,9 @@ impl ReleaseSource for GitHubSource {
+     }
+ 
+     fn newest_tag(&self, repo: &str) -> Option<String> {
++        if let Some(tag) = pinned_tag() {
++            return Some(tag.to_string());
++        }
+         match self.http.redirect_target(&format!("https://github.com/{repo}/releases/latest")) {
+             Ok(location) => location.as_deref().and_then(|l| release::tag_from_redirect(l, repo)),
+             Err(e) => {
+@@ -609,6 +665,17 @@ mod tests {
+         }
+     }
+ 
++    #[test]
++    fn android_reads_the_pinned_suite_tag_and_ignores_other_cached_tags() {
++        let url = api_release_url("tzhazuma/artcraft-android", false, LIST_PAGE, Some(PORT_RELEASE_TAG));
++        assert!(url.ends_with("/releases/tags/v2026.12.22"), "{url}");
++        let hotfix = Release { tag: "solidcraft-fix-20261229".into(), ..Release::default() };
++        let pinned = Release { tag: PORT_RELEASE_TAG.into(), ..Release::default() };
++        assert!(!matches_pinned_tag(Some(&hotfix), Some(PORT_RELEASE_TAG)));
++        assert!(matches_pinned_tag(Some(&pinned), Some(PORT_RELEASE_TAG)));
++        assert!(matches_pinned_tag(Some(&hotfix), None));
++    }
++
+     #[test]
+     fn an_api_answer_ends_the_lookup() {
+         let asked = Cell::new(false);

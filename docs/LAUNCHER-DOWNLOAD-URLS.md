@@ -13,8 +13,8 @@ ArtCraft Launcher Android 版的所有查询与下载都必须来自**共享的 
 | 位置 | 代码 | 作用 |
 |---|---|---|
 | `crates/core/src/release.rs` `download_prefix(repo)` | `https://github.com/{repo}/releases/download/` | 资产 URL 与 `SHA256SUMS.txt` 前缀 |
-| `crates/native/src/source.rs` `ask_pages` | `https://github.com/{repo}/releases/latest` 重定向 → tag → `SHA256SUMS.txt` | 免 API 配额的最新 release 查询 |
-| `crates/native/src/source.rs` `ask_api` | `https://api.github.com/repos/{repo}/releases?per_page=…` | REST 查询（etag、预发布） |
+| `crates/native/src/source.rs` `ask_pages` | Android：固定 `v2026.12.22` 的 `SHA256SUMS.txt`（其他平台：`releases/latest` 重定向） | 免 API 配额的兜底查询 |
+| `crates/native/src/source.rs` `ask_api` | Android 稳定版：`/repos/tzhazuma/artcraft-android/releases/tags/v2026.12.22`（预发布/其他平台仍用上游路径） | REST 查询（etag） |
 | `crates/native/src/backend.rs` `feed_repo(feed, app)` | `feed.map_or_else(\|\| app.repo, \|f\| f.repo_for(app))` | **唯一接缝** |
 
 ## 改动（`ports/craft-launcher-android/upstream/0004-port-suite-feed.patch` + `0001-platform-android.patch`）
@@ -42,11 +42,17 @@ fn feed_url() -> String {
 }
 ```
 
-- `feed_repo()` 在 Android 上**对所有 app（含 launcher 自身）** 返回同一个仓库，因此 API 查询、
-  `/releases/latest` 重定向、`SHA256SUMS.txt` 拉取、资产下载 URL 全部指向
-  `tzhazuma/artcraft-android`。
-- `feed_url()` 返回空串，上游 feed 拉取必然失败，`feed` 为 `None`，不会出现「feed 里的桌面版
-  URL 覆盖仓库查询」的情况。
+- `feed_repo()` 在 Android 上**对所有 app（含 launcher 自身）** 返回同一个仓库，资产下载 URL
+  指向 `tzhazuma/artcraft-android`。`0006` 再把查询固定到 release tag `v2026.12.22`，不再请求
+  `/releases/latest`：该仓库后来发布的单应用热修 tag（如 `solidcraft-fix-20261229`）会被 GitHub
+  标为 Latest，但里面只有那一个应用的 APK，会让其余全部卡片显示 `Not available`。
+- Android 只接受 `tag == v2026.12.22` 的缓存条目（旧版缓存下来的热修 release 及其 ETag 会被忽略），
+  并把新鲜缓存共享给同一轮 sweep 的 worker；`ask_pages` 也直接拉固定 tag 的 `SHA256SUMS.txt`。
+- 共享 tag `v2026.12.22` 解析出的 `2026.12.22` 不是各应用版本；`publish_latest` 在 Android 上把
+  `release.version` 改为该应用命中的 APK 文件名中的版本，使已装且版本一致的卡片显示 `UpToDate`/`Open`。
+- `feed_url()` 返回空串；`0006` 还让 `feed_and_fallback` 在 Android 直接返回 `None` 和
+  `trust_feed = false`（连本地 `feed.json` 缓存也不读），不会出现缓存的桌面 feed 在后续轮次
+  被当成 Fresh 覆盖仓库查询的情况。
 - `crates/core/src/release.rs` `ReleaseQuery::for_app` 在 Android 上把 `former_repo` 设为 `None`，
   避免 `with_former` 在无结果时回退到上游的旧仓库名。
 - `launcher_update()` 在 Android 上直接返回：启动器自身没有应用内自更新，更新通过浏览器下载 APK。

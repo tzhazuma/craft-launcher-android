@@ -6,8 +6,8 @@ App Suite, written in pure Rust + egui/eframe.
 
 The launcher's real egui interface (`artcraft-launcher-ui-egui`) and its real backend
 (`artcraft-launcher-native`: GitHub release lookups, downloads, SHA-256 verification) are reused.
-The port adds an Android shell crate (`ports/craft-launcher-android/`) plus five focused upstream
-patches (`ports/craft-launcher-android/upstream/0001`–`0005`).
+The port adds an Android shell crate (`ports/craft-launcher-android/`) plus six focused upstream
+patches (`ports/craft-launcher-android/upstream/0001`–`0006`).
 
 | | |
 |---|---|
@@ -44,8 +44,23 @@ See [docs/LAUNCHER-DOWNLOAD-URLS.md](docs/LAUNCHER-DOWNLOAD-URLS.md) for the ful
 `install.rs` handles `PackageKind::Apk` by opening the asset's HTTPS GitHub release URL in the
 system browser (`/system/bin/am start -a android.intent.action.VIEW -d <url>`). Android's
 DownloadManager fetches the APK and the system package installer asks the person to install it.
-The launcher keeps no install record for APKs (the system owns installed packages), so the card
-keeps offering Install afterwards. HTTPS only — no `file://` URI, no FileProvider needed.
+The system owns installed packages, so the launcher does not write a desktop install record; it
+detects installed APKs through `PackageManager` and starts them with their launcher Intent.
+
+`MainActivity` writes `<package id>\t<version name>` lines to `files/installed-apps.txt` before
+`super.onCreate()` (so the first native detection already sees them) and on `onResume()`. It probes
+the candidate package ids explicitly via `getPackageInfo` in addition to listing `ai.storyteller.*`
+packages, and `<queries>` names every candidate explicitly. Android package ids that differ from
+the catalog bundle id are mapped in `crates/native/src/android.rs` (`package_ids`): PdfCraft →
+`ai.storyteller.printcraft` (also `ai.storyteller.pdfcraft`), MailCraft → `work.mailcraft.android`
+(also legacy `ai.storyteller.mailcraft` and `io.github.billsecond.mailcraft`), and SolidCraft's
+declared and `ai.storyteller.solidcraft` ids are both tried.
+
+For `Open`, Rust records the detected package id in `files/launch-request.txt` via an atomic rename;
+`MainActivity` watches that file, calls `getLaunchIntentForPackage` (falling back to a queried
+`MAIN`/`LAUNCHER` component), and calls `startActivity` with `FLAG_ACTIVITY_NEW_TASK`. Installed APKs are system-managed (`externally_managed: true`), so their primary button is
+`Open` (`UpToDate` when versions match, `Installed` otherwise). Uninstalled catalog entries with no
+APK in the pinned suite release (e.g. unported apps) still honestly report `Not available`.
 
 ## TLS on Android
 
@@ -63,12 +78,13 @@ builds keep `PlatformVerifier`.
 | `0003-android-tls-roots.patch` | `root_certs()` reads `/system/etc/security/cacerts` on Android |
 | `0004-port-suite-feed.patch` | `feed_repo()` → `tzhazuma/artcraft-android` on Android, `feed_url()` empty, no in-app launcher self-update on Android |
 | `0005-android-apk-install.patch` | `available_kinds()` → `[Apk]` on Android; `install()` opens the APK URL in the browser |
+| `0006-android-availability.patch` | Pinned `v2026.12.22` lookup + cache isolation + per-APK version; `InstallSource::Apk`; Android package snapshot detection and file-bridge `launch` with package mapping and tests |
 
 ## Build (GitHub Actions)
 
 `.github/workflows/build-launcher.yml` (`workflow_dispatch`, inputs `upstream_tag` and
 `release_tag`, both default `v0.21.1`) checks out upstream at the tag into `src/craft-launcher`,
-applies all five patches, runs the host platform tests, builds `libmain.so` with
+applies all six patches, runs the host platform tests, builds `libmain.so` with
 `cargo ndk -t arm64-v8a` (`scripts/build-so.sh craft-launcher`), generates the Gradle shell
 (`scripts/make-shell.sh` with package `ai.storyteller.artcraftlauncher` and the `craft-launcher`
 icon set), assembles the APK (`scripts/build-apk.sh`), signs and verifies it with `apksigner` /
@@ -93,6 +109,25 @@ GRADLE_BIN=gradle bash scripts/build-apk.sh craft-launcher 0.21.1
 ```
 
 → `out/ArtCraftLauncher-0.21.1-android-arm64.apk`
+
+### Availability fix verification (patches `0001`–`0006`)
+
+- Host tests: `cargo test -p artcraft-launcher-core` (131 passed, 1 ignored) and
+  `cargo test -p artcraft-launcher-native --lib android` (5 passed, covering package-id aliases and
+  invalid launch targets, pinned-tag API URL and stale-tag cache rejection, per-app asset versions,
+  and absence of a Photocraft asset in a SolidCraft-only release). On the port baseline the full
+  native `--lib` run has one pre-existing `nightly_profile` registry-count mismatch in an untouched
+  module; HTTP mock tests also need `ALL_PROXY` unset when `ureq` is built without `socks-proxy`.
+- Android release APK assembled with Gradle, `zipalign -P 16` checked and `apksigner` verified
+  against the same debug certificate as the previously installed `0.21.1` build.
+- Device verification (cold start after `pm install -r`): all 15 installed Craft APKs on the phone
+  moved from `Not available` (showing a shared `solidcraft-fix-20261229` version) to their own
+  `Current Version` and an `Open` button, sorted ahead of uninstalled cards. Tapping `Open` on
+  CADCraft, DeckCraft, PdfCraft (`ai.storyteller.printcraft`), MailCraft (`work.mailcraft.android`)
+  and PhotoCraft switched the top resumed activity to each matching package; MailCraft's window
+  rendered fully in the screenshot, while the other wgpu apps' own surfaces captured white on this
+  ROM. Uninstalled catalog entries that have no APK in `v2026.12.22` (AniCraft, BoxCraft, Craft
+  Anything, LoopCraft, TextureCraft, MaterialCraft, StencilCraft) still honestly show `Not available`.
 
 See [STATUS.md](STATUS.md) for measured evidence and known limits.
 
